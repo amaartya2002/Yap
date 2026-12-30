@@ -8,6 +8,7 @@ import {
   MoreHorizontal,
   Settings,
   Volume2,
+  VolumeX,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -22,9 +23,11 @@ import {
   acceptInvite,
   fetchContacts,
   fetchMe,
+  muteContact,
   previewInvite,
   removeContact,
   signOut,
+  unmuteContact,
 } from './lib/api.ts';
 import {
   LiveAudioPlayer,
@@ -297,6 +300,15 @@ export default function App() {
             : c
         )
       );
+      return;
+    }
+
+    if (event.type === 'contact:muted') {
+      setContacts((prev) =>
+        prev.map((c) =>
+          c.id === event.contactId ? { ...c, mutedUntil: event.mutedUntil } : c
+        )
+      );
     }
   }, []);
 
@@ -487,6 +499,22 @@ export default function App() {
     showNotice('Friend removed.');
   };
 
+  const handleMutePeer = async (peerId: string, hours: 1 | 2 | 12 | 24) => {
+    const res = await muteContact(peerId, hours);
+    setContacts((prev) =>
+      prev.map((c) => (c.id === peerId ? { ...c, mutedUntil: res.mutedUntil } : c))
+    );
+    showNotice(`Muted for ${hours} hour${hours === 1 ? '' : 's'}.`);
+  };
+
+  const handleUnmutePeer = async (peerId: string) => {
+    await unmuteContact(peerId);
+    setContacts((prev) =>
+      prev.map((c) => (c.id === peerId ? { ...c, mutedUntil: null } : c))
+    );
+    showNotice('Friend unmuted.');
+  };
+
   // Whoever is actively speaking takes over the full-bleed display immediately!
   const displayedPeer = useMemo(() => {
     if (incomingLiveFrom) {
@@ -632,9 +660,17 @@ export default function App() {
                     >
                       <Avatar avatar={contact.avatar} name={contact.displayName} size={40} />
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium leading-tight">
-                          {contact.displayName}
-                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate text-sm font-medium leading-tight">
+                            {contact.displayName}
+                          </p>
+                          {Boolean(contact.mutedUntil && contact.mutedUntil > Date.now()) && (
+                            <VolumeX
+                              aria-label="Muted"
+                              className="h-3.5 w-3.5 shrink-0 text-muted/75"
+                            />
+                          )}
+                        </div>
                         {isSpeaking && (
                           <p className="mt-0.5 text-xs font-semibold text-[#2e9e68] dark:text-[#6ee09e]">
                             Speaking now
@@ -901,6 +937,8 @@ export default function App() {
         open={friendDetailsOpen}
         onClose={() => setFriendDetailsOpen(false)}
         onRemove={handleRemovePeer}
+        onMute={handleMutePeer}
+        onUnmute={handleUnmutePeer}
       />
 
       {notice && (

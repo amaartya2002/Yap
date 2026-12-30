@@ -21,6 +21,7 @@ export interface ContactSummary {
   avatar: UserAvatar;
   online: boolean;
   talking: boolean;
+  mutedUntil?: number | null;
   connectedAt: number;
 }
 
@@ -80,6 +81,11 @@ export type ServerEvent =
       contactId: string;
       displayName: string;
       avatar: UserAvatar;
+    }
+  | {
+      type: 'contact:muted';
+      contactId: string;
+      mutedUntil: number | null;
     };
 
 export type ClientSocketEvent =

@@ -192,11 +192,18 @@ interface StoredPushSubscription {
   createdAt: number;
 }
 
+interface StoredMute {
+  userId: string;
+  mutedUserId: string;
+  mutedUntil: number;
+}
+
 interface StoreData {
   users: StoredUser[];
   sessions: StoredSession[];
   contacts: StoredContactEdge[];
   pushSubscriptions: StoredPushSubscription[];
+  mutes: StoredMute[];
 }
 
 function loadStore(): StoreData {
@@ -209,12 +216,13 @@ function loadStore(): StoreData {
         sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
         contacts: Array.isArray(parsed.contacts) ? parsed.contacts : [],
         pushSubscriptions: Array.isArray(parsed.pushSubscriptions) ? parsed.pushSubscriptions : [],
+        mutes: Array.isArray(parsed.mutes) ? parsed.mutes : [],
       };
     }
   } catch (err) {
     console.error('Failed to read store.json, starting fresh:', err);
   }
-  return { users: [], sessions: [], contacts: [], pushSubscriptions: [] };
+  return { users: [], sessions: [], contacts: [], pushSubscriptions: [], mutes: [] };
 }
 
 const store: StoreData = loadStore();
@@ -650,6 +658,27 @@ function finishLiveStream(client: SocketClient) {
   });
 }
 
+const ALLOWED_MUTE_HOURS = new Set([1, 2, 12, 24]);
+const MAX_MUTE_MS = 24 * 60 * 60 * 1000;
+
+function getMuteUntil(userId: string, mutedUserId: string): number | null {
+  const now = Date.now();
+  const entry = store.mutes.find((m) => m.userId === userId && m.mutedUserId === mutedUserId);
+  if (!entry) return null;
+  if (entry.mutedUntil <= now) {
+    store.mutes = store.mutes.filter(
+      (m) => !(m.userId === userId && m.mutedUserId === mutedUserId)
+    );
+    saveStore();
+    return null;
+  }
+  return entry.mutedUntil;
+}
+
+function isMutedBy(recipientId: string, senderId: string): boolean {
+  return getMuteUntil(recipientId, senderId) !== null;
+}
+
 function buildContactSummary(viewerId: string, peerId: string): ContactSummary | null {
   const peer = store.users.find((u) => u.id === peerId);
   if (!peer) return null;
@@ -664,6 +693,7 @@ function buildContactSummary(viewerId: string, peerId: string): ContactSummary |
     avatar: ensureUserAvatar(peer),
     online: isUserOnline(peer.id),
     talking: isUserTalkingTo(peer.id, viewerId),
+    mutedUntil: getMuteUntil(viewerId, peer.id),
     connectedAt: edge.createdAt,
   };
 }
@@ -1017,6 +1047,11 @@ app.delete('/api/contacts/:contactId', verifyCsrf, requireAuth, (req: AuthedRequ
   const key = pairKeyFor(me.id, contactId);
   const before = store.contacts.length;
   store.contacts = store.contacts.filter((c) => c.pairKey !== key);
+  store.mutes = store.mutes.filter(
+    (m) =>
+      !(m.userId === me.id && m.mutedUserId === contactId) &&
+      !(m.userId === contactId && m.mutedUserId === me.id)
+  );
 
   if (store.contacts.length !== before) {
     saveStore();
@@ -1025,6 +1060,55 @@ app.delete('/api/contacts/:contactId', verifyCsrf, requireAuth, (req: AuthedRequ
   }
 
   res.json({ ok: true });
+});
+
+app.post('/api/contacts/:contactId/mute', verifyCsrf, requireAuth, (req: AuthedRequest, res) => {
+  const me = req.user!;
+  const contactId = String(req.params.contactId || '');
+  if (!areContacts(me.id, contactId)) {
+    res.status(404).json({ error: 'Friend not found.' });
+    return;
+  }
+
+  const rawHours = Number(req.body?.durationHours);
+  if (!Number.isFinite(rawHours) || !ALLOWED_MUTE_HOURS.has(rawHours)) {
+    res.status(400).json({ error: 'Choose 1, 2, 12, or 24 hours (maximum 1 day).' });
+    return;
+  }
+
+  const now = Date.now();
+  const mutedUntil = now + Math.min(rawHours * 60 * 60 * 1000, MAX_MUTE_MS);
+  store.mutes = store.mutes.filter(
+    (m) => m.mutedUntil > now && !(m.userId === me.id && m.mutedUserId === contactId)
+  );
+  store.mutes.push({ userId: me.id, mutedUserId: contactId, mutedUntil });
+  saveStore();
+
+  // If this friend is currently speaking to me, stop their stream immediately on my side
+  for (const clients of userSockets.values()) {
+    for (const c of clients) {
+      if (c.userId === contactId && c.activeStream?.recipientId === me.id) {
+        finishLiveStream(c);
+      }
+    }
+  }
+
+  broadcastToUser(me.id, { type: 'contact:muted', contactId, mutedUntil });
+  res.json({ contactId, mutedUntil });
+});
+
+app.delete('/api/contacts/:contactId/mute', verifyCsrf, requireAuth, (req: AuthedRequest, res) => {
+  const me = req.user!;
+  const contactId = String(req.params.contactId || '');
+  const before = store.mutes.length;
+  store.mutes = store.mutes.filter(
+    (m) => !(m.userId === me.id && m.mutedUserId === contactId)
+  );
+  if (store.mutes.length !== before) {
+    saveStore();
+  }
+  broadcastToUser(me.id, { type: 'contact:muted', contactId, mutedUntil: null });
+  res.json({ contactId, mutedUntil: null });
 });
 
 // --- Web Push subscription routes ---
@@ -1158,6 +1242,7 @@ async function startServer() {
       if (client.streamCountInWindow > 15) return;
 
       if (!areContacts(client.userId, msg.recipientId)) return;
+      if (isMutedBy(msg.recipientId, client.userId)) return;
       if (client.activeStream) finishLiveStream(client);
 
       const sender = store.users.find((u) => u.id === client.userId);
@@ -1211,7 +1296,10 @@ async function startServer() {
   function handleBinaryAudio(client: SocketClient, data: RawData) {
     const stream = client.activeStream;
     if (!stream) return;
-    if (!areContacts(stream.senderId, stream.recipientId)) {
+    if (
+      !areContacts(stream.senderId, stream.recipientId) ||
+      isMutedBy(stream.recipientId, stream.senderId)
+    ) {
       finishLiveStream(client);
       return;
     }

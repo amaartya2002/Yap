@@ -177,6 +177,29 @@ export async function removeContact(contactId: string): Promise<void> {
   if (!res.ok) throw new Error(await parseError(res));
 }
 
+export async function muteContact(
+  contactId: string,
+  durationHours: 1 | 2 | 12 | 24
+): Promise<{ contactId: string; mutedUntil: number }> {
+  const res = await fetch(`/api/contacts/${encodeURIComponent(contactId)}/mute`, {
+    method: 'POST',
+    headers: buildHeaders({ 'Content-Type': 'application/json' }),
+    credentials: 'same-origin',
+    body: JSON.stringify({ durationHours }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return (await res.json()) as { contactId: string; mutedUntil: number };
+}
+
+export async function unmuteContact(contactId: string): Promise<void> {
+  const res = await fetch(`/api/contacts/${encodeURIComponent(contactId)}/mute`, {
+    method: 'DELETE',
+    headers: buildHeaders(),
+    credentials: 'same-origin',
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+}
+
 export async function fetchPushPublicKey(): Promise<string> {
   const res = await fetch('/api/push/public-key', {
     method: 'GET',
