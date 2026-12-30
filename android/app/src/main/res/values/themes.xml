@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Yap" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/yap_canvas</item>
+        <item name="android:statusBarColor">@color/yap_canvas</item>
+        <item name="android:navigationBarColor">@color/yap_canvas</item>
+    </style>
+</resources>

@@ -7,10 +7,13 @@ import type {
   UserAvatar,
 } from '../../shared/types.ts';
 
+import { syncNativeSession } from './nativeBridge.ts';
+
 let memoryToken: string | null = null;
 
 export function setSessionToken(token: string | null) {
   memoryToken = token;
+  syncNativeSession(token);
 }
 
 export function getSessionToken(): string | null {

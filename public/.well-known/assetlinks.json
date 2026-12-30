@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "studio.ai.yapwithfriends.twa",
+      "sha256_cert_fingerprints": [
+        "46:58:C0:48:98:66:D2:AE:A1:04:85:66:37:14:B5:74:68:E9:E1:3C:27:26:2F:DC:93:1B:8F:3E:C6:98:DD:7F"
+      ]
+    }
+  }
+]

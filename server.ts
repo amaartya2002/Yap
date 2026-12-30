@@ -119,7 +119,10 @@ interface VapidKeys {
 function loadOrCreateVapidKeys(): VapidKeys {
   const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
   const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
-  const envSubject = process.env.VAPID_SUBJECT?.trim() || 'mailto:alerts@yap.local';
+  const envSubject =
+    process.env.VAPID_SUBJECT?.trim() ||
+    process.env.APP_URL?.trim() ||
+    'https://yapwithfriends.ai.studio';
   if (envPublic && envPrivate) {
     return { publicKey: envPublic, privateKey: envPrivate, subject: envSubject };
   }
@@ -610,6 +613,8 @@ async function sendLivePushAlert(sender: StoredUser | undefined, recipientId: st
         const statusCode = (err as { statusCode?: number }).statusCode;
         if (statusCode === 404 || statusCode === 410) {
           staleEndpoints.add(sub.endpoint);
+        } else {
+          console.warn('Web Push delivery failed:', statusCode ?? err);
         }
       }
     })
@@ -730,6 +735,22 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   req.sessionToken = token;
   next();
 }
+
+app.get('/.well-known/assetlinks.json', (_req, res) => {
+  res.setHeader('Content-Type', 'application/json');
+  res.json([
+    {
+      relation: ['delegate_permission/common.handle_all_urls'],
+      target: {
+        namespace: 'android_app',
+        package_name: 'studio.ai.yapwithfriends.twa',
+        sha256_cert_fingerprints: [
+          '46:58:C0:48:98:66:D2:AE:A1:04:85:66:37:14:B5:74:68:E9:E1:3C:27:26:2F:DC:93:1B:8F:3E:C6:98:DD:7F',
+        ],
+      },
+    },
+  ]);
+});
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
