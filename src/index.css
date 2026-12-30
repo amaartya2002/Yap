@@ -1,0 +1,200 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Default: crisp White Mode */
+:root {
+  --tt-canvas: #f5f4f0;
+  --tt-sidebar: #e9e7e0;
+  --tt-panel: #ffffff;
+  --tt-subtle: #eceae3;
+  --tt-rule: #d8d5cc;
+  --tt-ink: #171614;
+  --tt-muted: #65625b;
+  --tt-air: #c63322;
+  --tt-air-dark: #972215;
+  --tt-online: #15613b;
+  --tt-cta: #171614;
+  --tt-cta-ink: #f5f4f0;
+  --tt-scrim: rgba(23, 22, 20, 0.55);
+  color-scheme: light;
+}
+
+/* Smoked Basalt Night (default theme — warm dark charcoal, zero navy/blue cast) */
+.dark {
+  --tt-canvas: #1c1b18;
+  --tt-sidebar: #161513;
+  --tt-panel: #22211d;
+  --tt-subtle: #2b2925;
+  --tt-rule: #35332d;
+  --tt-ink: #f2f0ea;
+  --tt-muted: #9e9a90;
+  --tt-air: #e05344;
+  --tt-air-dark: #f27b6e;
+  --tt-online: #4fb27e;
+  --tt-cta: #f2f0ea;
+  --tt-cta-ink: #161513;
+  --tt-scrim: rgba(0, 0, 0, 0.72);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: "Archivo", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-brand: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-canvas: var(--tt-canvas);
+  --color-sidebar: var(--tt-sidebar);
+  --color-panel: var(--tt-panel);
+  --color-subtle: var(--tt-subtle);
+  --color-rule: var(--tt-rule);
+  --color-ink: var(--tt-ink);
+  --color-muted: var(--tt-muted);
+  --color-air: var(--tt-air);
+  --color-air-dark: var(--tt-air-dark);
+  --color-online: var(--tt-online);
+  --color-cta: var(--tt-cta);
+  --color-cta-ink: var(--tt-cta-ink);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--tt-canvas);
+    color: var(--tt-ink);
+    font-family: var(--font-sans);
+    overscroll-behavior-y: none;
+  }
+
+  button,
+  [role="button"] {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  a[href],
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [role="button"][aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+}
+
+.ptt-switch {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+@keyframes tt-border-orbit {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+.tt-border-beam {
+  animation: tt-border-orbit 3.6s linear infinite;
+}
+
+@keyframes tt-speaker-cone {
+  0%,
+  100% {
+    transform: translateX(0) scale(1);
+  }
+  18% {
+    transform: translateX(-0.6px) scale(1.07);
+  }
+  30% {
+    transform: translateX(0.35px) scale(0.97);
+  }
+  44% {
+    transform: translateX(-0.35px) scale(1.045);
+  }
+  60% {
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes tt-speaker-wave-1 {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: translateX(0);
+  }
+  28% {
+    opacity: 1;
+    transform: translateX(0.45px);
+  }
+  62% {
+    opacity: 0.45;
+    transform: translateX(0.1px);
+  }
+}
+
+@keyframes tt-speaker-wave-2 {
+  0%,
+  18%,
+  100% {
+    opacity: 0.16;
+    transform: translateX(0);
+  }
+  48% {
+    opacity: 0.95;
+    transform: translateX(0.75px);
+  }
+  78% {
+    opacity: 0.25;
+    transform: translateX(0.25px);
+  }
+}
+
+.tt-speaker-cone {
+  transform-origin: 8px 12px;
+  animation: tt-speaker-cone 1.75s ease-in-out infinite;
+}
+
+.tt-speaker-wave-1 {
+  transform-origin: 15.8px 12px;
+  animation: tt-speaker-wave-1 1.75s ease-in-out infinite;
+}
+
+.tt-speaker-wave-2 {
+  transform-origin: 18.6px 12px;
+  animation: tt-speaker-wave-2 1.75s ease-in-out infinite;
+}
+
+@keyframes tt-entry-cloud-drift {
+  0%,
+  100% {
+    transform: scaleY(0.92) translateX(-1%);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scaleY(1.1) translateX(1%);
+    opacity: 0.96;
+  }
+}
+
+.tt-entry-cloud {
+  transform-origin: center;
+  animation: tt-entry-cloud-drift 4.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tt-border-beam,
+  .tt-speaker-cone,
+  .tt-speaker-wave-1,
+  .tt-speaker-wave-2,
+  .tt-entry-cloud {
+    animation: none;
+  }
+}

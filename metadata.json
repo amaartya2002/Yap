@@ -1,0 +1,6 @@
+{
+  "name": "TapTalk",
+  "description": "A minimalist push-to-talk walkie-talkie app. Sign in with a unique username and password, connect via invite links, hold to talk, and release to send.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
