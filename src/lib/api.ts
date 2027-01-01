@@ -7,7 +7,7 @@ import type {
   UserAvatar,
 } from '../../shared/types.ts';
 
-import { syncNativeSession } from './nativeBridge.ts';
+import { getNativeSession, syncNativeSession } from './nativeBridge.ts';
 
 let memoryToken: string | null = null;
 
@@ -40,12 +40,21 @@ async function parseError(res: Response): Promise<string> {
 }
 
 export async function fetchMe(): Promise<AuthResponse | null> {
+  if (!memoryToken) {
+    const saved = getNativeSession();
+    if (saved) memoryToken = saved;
+  }
   const res = await fetch('/api/auth/me', {
     method: 'GET',
     headers: buildHeaders(),
     credentials: 'same-origin',
   });
-  if (res.status === 401) return null;
+  if (res.status === 401) {
+    if (memoryToken) {
+      setSessionToken(null);
+    }
+    return null;
+  }
   if (!res.ok) throw new Error(await parseError(res));
   const data = (await res.json()) as AuthResponse;
   setSessionToken(data.token);

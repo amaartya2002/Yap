@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
 import android.os.Handler
@@ -34,6 +36,7 @@ class WalkieTalkieService : Service() {
 
     companion object {
         const val ACTION_START = "studio.ai.yapwithfriends.app.START"
+        const val ACTION_REFRESH = "studio.ai.yapwithfriends.app.REFRESH"
         const val ACTION_STOP = "studio.ai.yapwithfriends.app.STOP"
 
         private const val CHANNEL_LISTEN = "yap_listening"
@@ -53,37 +56,63 @@ class WalkieTalkieService : Service() {
             }
         }
 
+        fun refreshSession(context: Context) {
+            if (SessionStore.getToken(context) == null) {
+                stop(context)
+                return
+            }
+            val intent = Intent(context, WalkieTalkieService::class.java).apply {
+                action = ACTION_REFRESH
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
         fun stop(context: Context) {
             val intent = Intent(context, WalkieTalkieService::class.java).apply {
                 action = ACTION_STOP
             }
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (_: Exception) {
+                // ignore if service was not running
+            }
         }
     }
 
     private val handler = Handler(Looper.getMainLooper())
+    private val audioLock = Any()
     private val client = OkHttpClient.Builder()
         .pingInterval(25, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
+    @Volatile
     private var webSocket: WebSocket? = null
+    @Volatile
+    private var socketGeneration: Long = 0L
+    private var connectedToken: String? = null
     private var audioTrack: AudioTrack? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
     private var currentCodec: String = "adpcm"
     private var currentSampleRate: Int = 16000
+    @Volatile
     private var playingBackgroundStream: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var reconnectAttempt: Int = 0
     private var stoppedByUser: Boolean = false
 
     private val reconnectRunnable = Runnable {
-        if (!stoppedByUser) connectSocket()
+        if (!stoppedByUser) connectSocket(forceReconnect = false)
     }
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
-        startForegroundSafely(buildListeningNotification("Listening for friends"))
+        startForegroundSafely(buildListeningNotification("Connecting..."))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -97,14 +126,30 @@ class WalkieTalkieService : Service() {
         }
 
         stoppedByUser = false
-        startForegroundSafely(buildListeningNotification("Listening for friends"))
-        if (SessionStore.getToken(this) == null) {
+        val token = SessionStore.getToken(this)
+        if (token == null) {
+            teardownStream()
+            closeSocket()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        connectSocket()
+
+        val tokenChanged = connectedToken != null && connectedToken != token
+        val forceReconnect = intent?.action == ACTION_REFRESH && tokenChanged
+        if (webSocket == null || forceReconnect) {
+            startForegroundSafely(buildListeningNotification("Connecting..."))
+        }
+        connectSocket(forceReconnect = forceReconnect)
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep background listener alive when the user swipes Yap out of Recent Apps
+        if (!stoppedByUser && SessionStore.getToken(this) != null) {
+            connectSocket(forceReconnect = false)
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -127,6 +172,15 @@ class WalkieTalkieService : Service() {
             )
         } else {
             startForeground(NOTIF_ID_LISTEN, notification)
+        }
+    }
+
+    private fun updateListeningStatus(status: String) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID_LISTEN, buildListeningNotification(status))
+        } catch (_: Exception) {
+            // ignore notification update failure
         }
     }
 
@@ -200,8 +254,12 @@ class WalkieTalkieService : Service() {
     }
 
     private fun clearIncomingAlert() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancel(NOTIF_ID_LIVE)
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.cancel(NOTIF_ID_LIVE)
+        } catch (_: Exception) {
+            // ignore
+        }
     }
 
     private fun vibrateIncoming() {
@@ -220,34 +278,41 @@ class WalkieTalkieService : Service() {
         }
     }
 
-    private fun connectSocket() {
+    private fun connectSocket(forceReconnect: Boolean) {
+        if (forceReconnect) {
+            closeSocket()
+        }
         if (webSocket != null) return
         val token = SessionStore.getToken(this) ?: return
+        connectedToken = token
+        val gen = ++socketGeneration
 
         val request = Request.Builder()
             .url(BuildConfig.YAP_WS_URL)
             .build()
 
-        webSocket = client.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
+        val socket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(ws: WebSocket, response: Response) {
+                if (gen != socketGeneration) return
                 reconnectAttempt = 0
                 val auth = JSONObject()
                     .put("type", "auth")
                     .put("token", token)
-                webSocket.send(auth.toString())
+                ws.send(auth.toString())
 
-                // Report hidden so server knows push alerts remain accurate
                 val vis = JSONObject()
                     .put("type", "visibility")
                     .put("hidden", true)
-                webSocket.send(vis.toString())
+                ws.send(vis.toString())
             }
 
-            override fun onMessage(webSocket: WebSocket, text: String) {
+            override fun onMessage(ws: WebSocket, text: String) {
+                if (gen != socketGeneration) return
                 handleJsonEvent(text)
             }
 
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            override fun onMessage(ws: WebSocket, bytes: ByteString) {
+                if (gen != socketGeneration) return
                 if (!playingBackgroundStream || SessionStore.isForeground) return
                 val raw = bytes.toByteArray()
                 val samples = if (currentCodec == "adpcm") {
@@ -256,28 +321,44 @@ class WalkieTalkieService : Service() {
                     ImaAdpcmDecoder.decodeRawPcm(raw)
                 }
                 if (samples.isEmpty()) return
-                audioTrack?.write(samples, 0, samples.size)
+                synchronized(audioLock) {
+                    val track = audioTrack ?: return
+                    try {
+                        track.write(samples, 0, samples.size)
+                    } catch (_: Exception) {
+                        // ignore write race during teardown
+                    }
+                }
             }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                this@WalkieTalkieService.webSocket = null
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                if (gen != socketGeneration) return
+                webSocket = null
                 teardownStream()
+                updateListeningStatus("Reconnecting...")
                 scheduleReconnect()
             }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                this@WalkieTalkieService.webSocket = null
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                if (gen != socketGeneration) return
+                webSocket = null
                 teardownStream()
                 if (code == 4001) {
-                    // Invalid or signed-out session — stop cleanly
                     SessionStore.saveToken(this@WalkieTalkieService, null)
+                    connectedToken = null
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     return
                 }
+                updateListeningStatus("Reconnecting...")
                 scheduleReconnect()
             }
         })
+        if (gen == socketGeneration) {
+            webSocket = socket
+        } else {
+            socket.close(1000, "Superseded")
+        }
     }
 
     private fun scheduleReconnect() {
@@ -290,8 +371,11 @@ class WalkieTalkieService : Service() {
 
     private fun closeSocket() {
         handler.removeCallbacks(reconnectRunnable)
-        webSocket?.close(1000, "Stopped")
+        socketGeneration++
+        val old = webSocket
         webSocket = null
+        connectedToken = null
+        old?.close(1000, "Stopped")
     }
 
     private fun handleJsonEvent(text: String) {
@@ -302,8 +386,11 @@ class WalkieTalkieService : Service() {
         }
 
         when (json.optString("type")) {
+            "init" -> {
+                updateListeningStatus("Connected · listening live")
+            }
+
             "live:start" -> {
-                // Skip native speaker playback while WebView is visible so there is zero echo
                 if (SessionStore.isForeground) {
                     playingBackgroundStream = false
                     return
@@ -322,53 +409,96 @@ class WalkieTalkieService : Service() {
         }
     }
 
+    private fun requestAudioFocus() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(attrs)
+                .setWillPauseWhenDucked(false)
+                .build()
+            audioFocusRequest = req
+            am.requestAudioFocus(req)
+        } catch (_: Exception) {
+            // ignore focus failure
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        try {
+            val req = audioFocusRequest ?: return
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.abandonAudioFocusRequest(req)
+            audioFocusRequest = null
+        } catch (_: Exception) {
+            // ignore
+        }
+    }
+
     private fun beginBackgroundPlayback(sampleRate: Int) {
         teardownStream()
         acquireWakeLock()
+        requestAudioFocus()
 
-        val minBuf = AudioTrack.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(sampleRate / 5 * 2)
+        synchronized(audioLock) {
+            try {
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                val bufferBytes = if (minBuf > 0) minBuf * 2 else sampleRate / 2
 
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufferBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(minBuf * 2)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
 
-        track.play()
-        audioTrack = track
-        playingBackgroundStream = true
+                track.setVolume(AudioTrack.getMaxVolume())
+                track.play()
+                audioTrack = track
+                playingBackgroundStream = true
+            } catch (_: Exception) {
+                playingBackgroundStream = false
+                abandonAudioFocus()
+                releaseWakeLock()
+            }
+        }
     }
 
     private fun teardownStream() {
         playingBackgroundStream = false
         clearIncomingAlert()
-        audioTrack?.let { track ->
-            try {
-                track.pause()
-                track.flush()
-                track.stop()
-                track.release()
-            } catch (_: Exception) {
-                // ignore release race
+        synchronized(audioLock) {
+            audioTrack?.let { track ->
+                try {
+                    track.pause()
+                    track.flush()
+                    track.stop()
+                    track.release()
+                } catch (_: Exception) {
+                    // ignore release race
+                }
             }
+            audioTrack = null
         }
-        audioTrack = null
+        abandonAudioFocus()
         releaseWakeLock()
     }
 

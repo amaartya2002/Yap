@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
@@ -45,13 +46,16 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        CookieManager.getInstance().setAcceptCookie(true)
+
         webView = WebView(this)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
         setContentView(webView)
 
         requestInitialPermissions()
         configureWebView()
 
-        // Resume background listener automatically if user was already signed in
+        // Resume background listener automatically if user is already signed in
         WalkieTalkieService.startIfSignedIn(this)
         webView.loadUrl(BuildConfig.YAP_BASE_URL)
     }
@@ -63,10 +67,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         SessionStore.isForeground = false
+        CookieManager.getInstance().flush()
         super.onPause()
     }
 
     override fun onDestroy() {
+        SessionStore.isForeground = false
+        CookieManager.getInstance().flush()
         webView.destroy()
         super.onDestroy()
     }
@@ -136,6 +143,10 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Intent.ACTION_VIEW, request.url))
                 return true
             }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                CookieManager.getInstance().flush()
+            }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
@@ -165,10 +176,17 @@ class MainActivity : AppCompatActivity() {
 
     private inner class YapNativeInterface {
         @JavascriptInterface
+        fun getSession(): String {
+            return SessionStore.getToken(this@MainActivity) ?: ""
+        }
+
+        @JavascriptInterface
         fun setSession(token: String) {
             runOnUiThread {
+                if (token.isBlank()) return@runOnUiThread
                 SessionStore.saveToken(this@MainActivity, token)
-                WalkieTalkieService.startIfSignedIn(this@MainActivity)
+                CookieManager.getInstance().flush()
+                WalkieTalkieService.refreshSession(this@MainActivity)
                 if (SessionStore.shouldPromptBattery(this@MainActivity)) {
                     SessionStore.markBatteryPrompted(this@MainActivity)
                     promptBatteryUnrestricted()
@@ -180,6 +198,7 @@ class MainActivity : AppCompatActivity() {
         fun clearSession() {
             runOnUiThread {
                 SessionStore.saveToken(this@MainActivity, null)
+                CookieManager.getInstance().flush()
                 WalkieTalkieService.stop(this@MainActivity)
             }
         }
